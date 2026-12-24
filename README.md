@@ -34,7 +34,7 @@ repository as an experimental runtime implementation:
 - CRI v1 `RuntimeService` and `ImageService`
 - Pod sandbox and container lifecycle management through OCI runtime backends
 - Default `runc` backend with runtime-handler-specific configuration
-- Optional `wasm-direct` backend wiring for handler experiments
+- Optional `wasm-direct` and `cloud-hypervisor` backends for handler experiments
 - `crius-shim` for process, I/O, attach socket, task RPC, and exit coordination
 - `exec`, `exec_sync`, `attach`, and `port-forward` streaming
 - CNI networking, hostPort handling, PodCIDR template rendering, and CNI
@@ -75,7 +75,7 @@ The project does not currently claim:
 | `src/main.rs` | Daemon entrypoint, CLI, configuration loading, service assembly |
 | `src/server/` | CRI `RuntimeService`, lifecycle, status, stats, events, recovery |
 | `src/image/` | CRI `ImageService`, registry pull, local image metadata, image storage |
-| `src/runtime/` | Runtime backend abstraction, `runc`, `wasm-direct`, shim manager |
+| `src/runtime/` | Runtime backend abstraction, `runc`, `wasm-direct`, `cloud-hypervisor`, shim manager |
 | `src/shim/` | `crius-shim` implementation |
 | `src/pod/` | Pod sandbox state and pause container handling |
 | `src/network/` | CNI, netns, hostPort, rootless network helpers |

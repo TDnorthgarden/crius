@@ -4,13 +4,41 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use crius::runtime::{
-    ContainerConfig, ContainerStatus, NamespacePaths, RuntimeBackend, RuntimeContextKind,
-    TaskController, WasmDirectBackend, WasmDirectBackendOptions,
+    CloudHypervisorBackend, CloudHypervisorBackendOptions, ContainerConfig, ContainerStatus,
+    NamespacePaths, RuntimeBackend, RuntimeContextKind, TaskController, WasmDirectBackend,
+    WasmDirectBackendOptions,
 };
 
 #[path = "../common/mod.rs"]
 mod common;
 use common::{DirectTaskRuntimeBackend, FakeRuntimeBackend, FakeRuntimeCall, FakeRuntimeOperation};
+
+fn pause_container_config() -> ContainerConfig {
+    let mut config = test_container_config();
+    config.name = "pause-pod-1".to_string();
+    config.image = "registry.k8s.io/pause:3.9".to_string();
+    config.command = vec!["/pause".to_string()];
+    config.args.clear();
+    config.annotations = vec![
+        (
+            "io.kubernetes.cri-o.ContainerType".to_string(),
+            "sandbox".to_string(),
+        ),
+        (
+            "io.kubernetes.cri-o.SandboxID".to_string(),
+            "pod-1".to_string(),
+        ),
+        (
+            "io.kubernetes.cri.container-type".to_string(),
+            "sandbox".to_string(),
+        ),
+        (
+            "io.kubernetes.cri.sandbox-id".to_string(),
+            "pod-1".to_string(),
+        ),
+    ];
+    config
+}
 
 fn test_container_config() -> ContainerConfig {
     ContainerConfig {
@@ -51,6 +79,70 @@ fn test_container_config() -> ContainerConfig {
         readonly_paths: Vec::new(),
         rootfs: PathBuf::from("/tmp/rootfs"),
     }
+}
+
+fn write_fake_cloud_hypervisor(dir: &std::path::Path) -> PathBuf {
+    let hypervisor_path = dir.join("fake-cloud-hypervisor.sh");
+    fs::write(
+        &hypervisor_path,
+        r#"#!/bin/sh
+set -eu
+if [ "${1:-}" = "--version" ]; then
+  printf '%s\n' "cloud-hypervisor v40.0.0-fake"
+  exit 0
+fi
+api_socket=""
+kernel=""
+initramfs=""
+disk=""
+cmdline=""
+cpus=""
+memory=""
+serial=""
+console=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --api-socket)
+      case "$2" in
+        path=*) api_socket="${2#path=}" ;;
+        *) printf 'api socket must use path=: %s\n' "$2" >&2; exit 64 ;;
+      esac
+      shift 2
+      ;;
+    --kernel) kernel="$2"; shift 2 ;;
+    --initramfs) initramfs="$2"; shift 2 ;;
+    --disk) disk="$2"; shift 2 ;;
+    --cmdline) cmdline="$2"; shift 2 ;;
+    --cpus) cpus="$2"; shift 2 ;;
+    --memory) memory="$2"; shift 2 ;;
+    --serial) serial="$2"; shift 2 ;;
+    --console) console="$2"; shift 2 ;;
+    *) printf 'unsupported argument: %s\n' "$1" >&2; exit 64 ;;
+  esac
+done
+state_dir="${api_socket%/api.sock}"
+{
+  printf 'api_socket=%s\n' "$api_socket"
+  printf 'kernel=%s\n' "$kernel"
+  printf 'initramfs=%s\n' "$initramfs"
+  printf 'disk=%s\n' "$disk"
+  printf 'cmdline=%s\n' "$cmdline"
+  printf 'cpus=%s\n' "$cpus"
+  printf 'memory=%s\n' "$memory"
+  printf 'serial=%s\n' "$serial"
+  printf 'console=%s\n' "$console"
+} > "$state_dir/vm.args"
+: > "$api_socket"
+trap 'exit 0' TERM INT
+: > "$state_dir/ready"
+while :; do sleep 0.05; done
+"#,
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&hypervisor_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&hypervisor_path, perms).unwrap();
+    hypervisor_path
 }
 
 fn write_fake_wasm_engine(dir: &std::path::Path) -> PathBuf {
@@ -217,6 +309,216 @@ fn wait_for_file(path: &std::path::Path) {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     panic!("timed out waiting for {}", path.display());
+}
+
+struct CloudHypervisorCleanup<'a> {
+    backend: &'a CloudHypervisorBackend,
+    container_id: &'static str,
+}
+
+impl Drop for CloudHypervisorCleanup<'_> {
+    fn drop(&mut self) {
+        let _ = self.backend.remove_container(self.container_id);
+    }
+}
+
+#[test]
+fn cloud_hypervisor_backend_lifecycle_uses_persistent_sandbox_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let hypervisor_path = write_fake_cloud_hypervisor(dir.path());
+    let kernel = dir.path().join("vmlinux");
+    let initramfs = dir.path().join("initrd.img");
+    fs::write(&kernel, "").unwrap();
+    fs::write(&initramfs, "").unwrap();
+    let log_file = dir.path().join("logs").join("microvm.log");
+    let options = CloudHypervisorBackendOptions::from_backend_options(&HashMap::from([
+        ("kernel".to_string(), kernel.to_string_lossy().into_owned()),
+        (
+            "initramfs".to_string(),
+            initramfs.to_string_lossy().into_owned(),
+        ),
+        ("cmdline".to_string(), "console=hvc0 quiet".to_string()),
+        (
+            "disk".to_string(),
+            "path=/images/root.img,readonly=on".to_string(),
+        ),
+        ("default_vcpus".to_string(), "3".to_string()),
+        ("default_memory_mb".to_string(), "1536".to_string()),
+        (
+            "log_file".to_string(),
+            log_file.to_string_lossy().into_owned(),
+        ),
+    ]))
+    .unwrap();
+    let runtime_root = dir.path().join("runtime");
+    let backend = CloudHypervisorBackend::new(&hypervisor_path, &runtime_root, "", options.clone());
+    let container_id = "pause-pod-1";
+    let config = pause_container_config();
+    let task_dir = runtime_root.join("cloud-hypervisor").join(container_id);
+
+    assert_eq!(backend.backend_name(), "cloud-hypervisor");
+    assert_eq!(backend.context_kind(), RuntimeContextKind::DirectTask);
+    let probe = backend.probe_runtime_features();
+    assert!(probe.available, "{:?}", probe.error);
+    assert!(!probe.cgroup);
+    assert!(!probe.rootless);
+    assert!(!probe.checkpoint_restore);
+
+    let created_path = backend.create_container(container_id, &config).unwrap();
+    let _cleanup = CloudHypervisorCleanup {
+        backend: &backend,
+        container_id,
+    };
+    assert_eq!(created_path, task_dir.to_string_lossy().as_ref());
+    assert_eq!(
+        backend.runtime_context().bundle_path_for(container_id),
+        task_dir
+    );
+    assert!(task_dir.join("state.json").is_file());
+    assert_eq!(
+        backend.container_status(container_id).unwrap(),
+        ContainerStatus::Created
+    );
+
+    backend.start_container(container_id).unwrap();
+    wait_for_file(&task_dir.join("ready"));
+    assert_eq!(
+        backend.container_status(container_id).unwrap(),
+        ContainerStatus::Running
+    );
+    let pid = backend.container_pid(container_id).unwrap().unwrap();
+    assert!(pid > 0);
+    assert!(log_file.is_file());
+    let vm_args = fs::read_to_string(task_dir.join("vm.args")).unwrap();
+    for expected in [
+        format!("api_socket={}", task_dir.join("api.sock").display()),
+        format!("kernel={}", kernel.display()),
+        format!("initramfs={}", initramfs.display()),
+        "disk=path=/images/root.img,readonly=on".to_string(),
+        "cmdline=console=hvc0 quiet".to_string(),
+        "cpus=boot=3".to_string(),
+        "memory=size=1536M".to_string(),
+        "serial=tty".to_string(),
+        "console=off".to_string(),
+    ] {
+        assert!(
+            vm_args.lines().any(|line| line == expected.as_str()),
+            "{vm_args}"
+        );
+    }
+
+    let recovered =
+        CloudHypervisorBackend::new(&hypervisor_path, &runtime_root, "", options.clone());
+    assert_eq!(
+        recovered.container_status(container_id).unwrap(),
+        ContainerStatus::Running
+    );
+    assert_eq!(recovered.container_pid(container_id).unwrap(), Some(pid));
+
+    backend.stop_container(container_id, Some(1)).unwrap();
+    assert_eq!(
+        backend.container_status(container_id).unwrap(),
+        ContainerStatus::Stopped(0)
+    );
+    assert_eq!(backend.container_pid(container_id).unwrap(), None);
+    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+
+    let recovered = CloudHypervisorBackend::new(&hypervisor_path, &runtime_root, "", options);
+    assert_eq!(
+        recovered.container_status(container_id).unwrap(),
+        ContainerStatus::Stopped(0)
+    );
+    recovered.remove_container(container_id).unwrap();
+    assert!(!task_dir.exists());
+    assert_eq!(
+        recovered.container_status(container_id).unwrap(),
+        ContainerStatus::Unknown
+    );
+}
+
+#[test]
+fn cloud_hypervisor_backend_rejects_workload_containers() {
+    let dir = tempfile::tempdir().unwrap();
+    let hypervisor_path = write_fake_cloud_hypervisor(dir.path());
+    let options = CloudHypervisorBackendOptions::from_backend_options(&HashMap::from([(
+        "kernel".to_string(),
+        "/boot/vmlinux".to_string(),
+    )]))
+    .unwrap();
+    let backend =
+        CloudHypervisorBackend::new(&hypervisor_path, dir.path().join("runtime"), "", options);
+
+    let err = backend
+        .create_container("workload-1", &test_container_config())
+        .expect_err("workload containers are not supported yet");
+    assert!(err
+        .to_string()
+        .contains("currently supports pod sandbox VM only"));
+    assert!(backend
+        .start_container("workload-1")
+        .unwrap_err()
+        .to_string()
+        .contains("does not exist"));
+}
+
+#[test]
+fn cloud_hypervisor_backend_defaults_to_a_task_local_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let hypervisor_path = write_fake_cloud_hypervisor(dir.path());
+    let options = CloudHypervisorBackendOptions::from_backend_options(&HashMap::from([(
+        "kernel".to_string(),
+        "/boot/vmlinux".to_string(),
+    )]))
+    .unwrap();
+    let runtime_root = dir.path().join("runtime");
+    let backend = CloudHypervisorBackend::new(&hypervisor_path, &runtime_root, "", options);
+    let container_id = "pause-pod-1";
+    let task_dir = runtime_root.join("cloud-hypervisor").join(container_id);
+
+    backend
+        .create_container(container_id, &pause_container_config())
+        .unwrap();
+    let _cleanup = CloudHypervisorCleanup {
+        backend: &backend,
+        container_id,
+    };
+    backend.start_container(container_id).unwrap();
+    wait_for_file(&task_dir.join("ready"));
+
+    assert!(task_dir.join("cloud-hypervisor.log").is_file());
+}
+
+#[test]
+fn cloud_hypervisor_backend_detects_immediate_start_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = CloudHypervisorBackendOptions::from_backend_options(&HashMap::from([(
+        "kernel".to_string(),
+        "/boot/vmlinux".to_string(),
+    )]))
+    .unwrap();
+    let backend = CloudHypervisorBackend::new(
+        PathBuf::from("/bin/false"),
+        dir.path().join("runtime"),
+        "",
+        options,
+    );
+    let container_id = "pause-pod-1";
+    backend
+        .create_container(container_id, &pause_container_config())
+        .unwrap();
+
+    let err = backend.start_container(container_id).unwrap_err();
+
+    assert!(
+        err.to_string()
+            .contains("exited during startup: exit status: 1"),
+        "{err}"
+    );
+    assert_eq!(
+        backend.container_status(container_id).unwrap(),
+        ContainerStatus::Stopped(1)
+    );
+    assert_eq!(backend.container_pid(container_id).unwrap(), None);
 }
 
 #[test]

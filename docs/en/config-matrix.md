@@ -81,8 +81,9 @@ infra/pause containers for pod lifecycle, status, and recovery.
 
 ### Handler Configuration
 
-Handler tables are declared as `runtime.runtimes.<handler>`. They can configure
-backend type, backend options, runtime path/root, inheritance, monitor path,
+Handler tables are declared as `runtime.runtimes.<handler>`. The supported
+backend types are `runc`, `wasm-direct`, and `cloud-hypervisor`. They can
+configure backend options, runtime path/root, inheritance, monitor path,
 streaming behavior, annotation policy, privileged device behavior, create
 timeout, snapshotter, and handler-specific CNI settings.
 

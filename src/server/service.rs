@@ -2303,6 +2303,18 @@ impl RuntimeServiceImpl {
                                     options,
                                 ))
                             }
+                            "cloud-hypervisor" => {
+                                let options = crate::runtime::CloudHypervisorBackendOptions::from_backend_options(
+                                    &runtime_config.backend_options,
+                                )
+                                .expect("validated cloud-hypervisor backend options");
+                                Arc::new(crate::runtime::CloudHypervisorBackend::new(
+                                    PathBuf::from(&runtime_config.runtime_path),
+                                    PathBuf::from(&runtime_config.runtime_root),
+                                    PathBuf::from(runtime_config.runtime_config_path.as_str()),
+                                    options,
+                                ))
+                            }
                             "" | "runc" => {
                                 let mut runtime = RuncRuntime::with_shim_and_image_storage(
                                     PathBuf::from(&runtime_config.runtime_path),

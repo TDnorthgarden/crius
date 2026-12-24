@@ -305,6 +305,70 @@ pub(super) fn validate_runtime_backend_options(
                 }
             }
         }
+        "cloud-hypervisor" => {
+            const CLOUD_HYPERVISOR_OPTIONS: &[&str] = &[
+                "kernel",
+                "initramfs",
+                "cmdline",
+                "disk",
+                "default_vcpus",
+                "default_memory_mb",
+                "state_dir",
+                "log_file",
+            ];
+            match options.get("kernel").map(String::as_str).map(str::trim) {
+                None => {
+                    return Err(Error::Config(format!(
+                        "{field_name}.kernel is required for cloud-hypervisor"
+                    )))
+                }
+                Some("") => {
+                    return Err(Error::Config(format!(
+                        "{field_name}.kernel must not be empty"
+                    )))
+                }
+                Some(kernel) if !Path::new(kernel).is_absolute() => {
+                    return Err(Error::Config(format!(
+                        "{field_name}.kernel must be an absolute path"
+                    )))
+                }
+                Some(_) => {}
+            }
+            for (key, value) in options {
+                if !CLOUD_HYPERVISOR_OPTIONS
+                    .iter()
+                    .any(|allowed| allowed == key)
+                {
+                    return Err(Error::Config(format!(
+                        "{field_name}: unsupported cloud-hypervisor backend option {key}"
+                    )));
+                }
+                match key.as_str() {
+                    "initramfs" | "cmdline" | "disk" | "state_dir" | "log_file" => {
+                        if value.trim().is_empty() {
+                            return Err(Error::Config(format!(
+                                "{field_name}.{key} must not be empty"
+                            )));
+                        }
+                    }
+                    "default_vcpus" => {
+                        if !matches!(value.trim().parse::<u8>(), Ok(value) if value > 0) {
+                            return Err(Error::Config(format!(
+                                "{field_name}.default_vcpus must be a positive u8"
+                            )));
+                        }
+                    }
+                    "default_memory_mb" => {
+                        if !matches!(value.trim().parse::<u64>(), Ok(value) if value > 0) {
+                            return Err(Error::Config(format!(
+                                "{field_name}.default_memory_mb must be a positive u64"
+                            )));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         _ => {}
     }
 
@@ -454,11 +518,11 @@ fn validate_snapshotter_endpoint(field: &str, value: &str) -> Result<()> {
 
 pub(super) fn validate_runtime_backend(name: &str, value: &str) -> Result<()> {
     let trimmed = value.trim();
-    if trimmed.is_empty() || matches!(trimmed, "runc" | "wasm-direct") {
+    if trimmed.is_empty() || matches!(trimmed, "runc" | "wasm-direct" | "cloud-hypervisor") {
         return Ok(());
     }
     Err(Error::Config(format!(
-        "{name} must be empty, \"runc\", or \"wasm-direct\", got {trimmed}"
+        "{name} must be empty, \"runc\", \"wasm-direct\", or \"cloud-hypervisor\", got {trimmed}"
     )))
 }
 

@@ -29,7 +29,7 @@ Kubernetes 版本兼容矩阵、长时间稳定性测试、异常恢复回归、
 - CRI v1 `RuntimeService` 与 `ImageService`
 - 通过 OCI runtime backend 管理 Pod Sandbox 与业务容器生命周期
 - 默认 `runc` backend，并支持按 runtime handler 细化配置
-- 可选的 `wasm-direct` backend 接线，便于 handler 实验
+- 可选的 `wasm-direct` 和 `cloud-hypervisor` backend，便于 handler 实验
 - `crius-shim` 负责容器进程、I/O、attach socket、任务 RPC 和退出状态协作
 - `exec`、`exec_sync`、`attach`、`port-forward` 流式能力
 - CNI 网络、hostPort、PodCIDR 模板渲染和 CNI teardown 超时
@@ -67,7 +67,7 @@ Kubernetes 版本兼容矩阵、长时间稳定性测试、异常恢复回归、
 | `src/main.rs` | daemon 入口、CLI、配置加载、服务装配 |
 | `src/server/` | CRI `RuntimeService`、生命周期、状态、stats、events、recovery |
 | `src/image/` | CRI `ImageService`、registry pull、本地镜像元数据、镜像存储 |
-| `src/runtime/` | runtime backend 抽象、`runc`、`wasm-direct`、shim manager |
+| `src/runtime/` | runtime backend 抽象、`runc`、`wasm-direct`、`cloud-hypervisor`、shim manager |
 | `src/shim/` | `crius-shim` 实现 |
 | `src/pod/` | Pod Sandbox 状态与 pause 容器处理 |
 | `src/network/` | CNI、netns、hostPort、rootless 网络 helper |

@@ -127,7 +127,7 @@ handler-specific 表为 `runtime.runtimes.<handler>`。
 
 | 字段 | 作用 |
 | --- | --- |
-| `backend` | runtime backend，当前支持 `runc` 或 `wasm-direct` |
+| `backend` | runtime backend，当前支持 `runc`、`wasm-direct` 或 `cloud-hypervisor` |
 | `backend_options` | backend-specific key/value options |
 | `runtime_path` | handler runtime binary |
 | `runtime_root` | handler runtime state root |

@@ -25,10 +25,12 @@ pub use crate::security::devices::DeviceMapping;
 use crate::storage::{RuntimeArtifactRecord, StorageManager};
 
 pub mod backend;
+pub mod cloud_hypervisor_backend;
 pub mod runc_backend;
 pub mod shim_manager;
 pub mod wasm_direct_backend;
 pub use backend::{RuntimeBackend, RuntimeContextKind, RuntimeContextManager, TaskController};
+pub use cloud_hypervisor_backend::{CloudHypervisorBackend, CloudHypervisorBackendOptions};
 pub use runc_backend::RuncBackend;
 pub use shim_manager::{default_shim_work_dir, ShimConfig, ShimManager, ShimProcess};
 pub use wasm_direct_backend::{WasmDirectBackend, WasmDirectBackendOptions};

@@ -571,6 +571,102 @@ fn validate_rejects_unknown_wasm_direct_backend_option() {
 }
 
 #[test]
+fn runtime_handler_config_accepts_cloud_hypervisor_backend_options() {
+    let mut config = Config::default();
+    config.runtime.handlers = vec!["microvm".to_string()];
+    config.runtime.runtimes.insert(
+        "microvm".to_string(),
+        RuntimeHandlerConfig {
+            backend: "cloud-hypervisor".to_string(),
+            runtime_path: "/usr/bin/cloud-hypervisor".to_string(),
+            runtime_root: "/run/crius/microvm".to_string(),
+            backend_options: HashMap::from([
+                ("kernel".to_string(), "/boot/vmlinux".to_string()),
+                ("initramfs".to_string(), "/boot/initrd.img".to_string()),
+                ("cmdline".to_string(), "console=hvc0".to_string()),
+                (
+                    "disk".to_string(),
+                    "path=/images/root.img,readonly=on".to_string(),
+                ),
+                ("default_vcpus".to_string(), "4".to_string()),
+                ("default_memory_mb".to_string(), "2048".to_string()),
+                ("state_dir".to_string(), "/run/crius/vms".to_string()),
+                (
+                    "log_file".to_string(),
+                    "/var/log/crius/microvm.log".to_string(),
+                ),
+            ]),
+            ..Default::default()
+        },
+    );
+
+    config
+        .validate()
+        .expect("cloud-hypervisor backend and options should validate");
+    assert_eq!(
+        config.runtime.resolved_runtimes().unwrap()["microvm"].backend,
+        "cloud-hypervisor"
+    );
+}
+
+#[test]
+fn validate_rejects_unknown_cloud_hypervisor_backend_option() {
+    let mut config = Config::default();
+    config.runtime.handlers = vec!["microvm".to_string()];
+    config.runtime.runtimes.insert(
+        "microvm".to_string(),
+        RuntimeHandlerConfig {
+            backend: "cloud-hypervisor".to_string(),
+            runtime_path: "/usr/bin/cloud-hypervisor".to_string(),
+            runtime_root: "/run/crius/microvm".to_string(),
+            backend_options: HashMap::from([
+                ("kernel".to_string(), "/boot/vmlinux".to_string()),
+                ("sandbox_type".to_string(), "vm".to_string()),
+            ]),
+            ..Default::default()
+        },
+    );
+
+    let err = config
+        .validate()
+        .expect_err("unknown cloud-hypervisor backend option must fail validation");
+    assert!(err.to_string().contains(
+        "runtime.runtimes.microvm.backend_options: unsupported cloud-hypervisor backend option sandbox_type"
+    ));
+}
+
+#[test]
+fn validate_rejects_invalid_cloud_hypervisor_backend_values() {
+    for (key, value) in [
+        ("kernel", "relative/vmlinux"),
+        ("default_vcpus", "0"),
+        ("default_memory_mb", "not-a-number"),
+        ("state_dir", ""),
+    ] {
+        let mut config = Config::default();
+        config.runtime.handlers = vec!["microvm".to_string()];
+        let mut backend_options =
+            HashMap::from([("kernel".to_string(), "/boot/vmlinux".to_string())]);
+        backend_options.insert(key.to_string(), value.to_string());
+        config.runtime.runtimes.insert(
+            "microvm".to_string(),
+            RuntimeHandlerConfig {
+                backend: "cloud-hypervisor".to_string(),
+                runtime_path: "/usr/bin/cloud-hypervisor".to_string(),
+                runtime_root: "/run/crius/microvm".to_string(),
+                backend_options,
+                ..Default::default()
+            },
+        );
+
+        assert!(
+            config.validate().is_err(),
+            "cloud-hypervisor {key}={value:?} must fail validation"
+        );
+    }
+}
+
+#[test]
 fn runtime_handler_config_accepts_configured_external_snapshotter() {
     let dir = tempdir().unwrap();
     let socket = dir.path().join("stargz.sock");
